@@ -122,13 +122,26 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 				}
 
 				if name := item.Get("name"); name.Exists() {
-					toolCall, _ = sjson.Set(toolCall, "function.name", name.String())
+					toolCall, _ = sjson.Set(toolCall, "function.name", responsesLiteChatToolName(item.Get("namespace").String(), name.String()))
 				}
 
 				if arguments := item.Get("arguments"); arguments.Exists() {
 					toolCall, _ = sjson.Set(toolCall, "function.arguments", arguments.String())
 				}
 
+				assistantMessage, _ = sjson.SetRaw(assistantMessage, "tool_calls.0", toolCall)
+				out, _ = sjson.SetRaw(out, "messages.-1", assistantMessage)
+
+			case "custom_tool_call":
+				// Chat Completions 没有自由格式 custom tool call 类型，因此使用
+				// Responses Lite 自定义工具约定的 function 包装结构承载原始输入。
+				assistantMessage := `{"role":"assistant","tool_calls":[]}`
+				toolCall := `{"id":"","type":"function","function":{"name":"","arguments":""}}`
+				toolCall, _ = sjson.Set(toolCall, "id", item.Get("call_id").String())
+				toolCall, _ = sjson.Set(toolCall, "function.name", responsesLiteChatToolName(item.Get("namespace").String(), item.Get("name").String()))
+				arguments := `{"input":""}`
+				arguments, _ = sjson.Set(arguments, "input", item.Get("input").String())
+				toolCall, _ = sjson.Set(toolCall, "function.arguments", arguments)
 				assistantMessage, _ = sjson.SetRaw(assistantMessage, "tool_calls.0", toolCall)
 				out, _ = sjson.SetRaw(out, "messages.-1", assistantMessage)
 
@@ -144,6 +157,14 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 					toolMessage, _ = sjson.Set(toolMessage, "content", output.String())
 				}
 
+				out, _ = sjson.SetRaw(out, "messages.-1", toolMessage)
+
+			case "custom_tool_call_output":
+				toolMessage := `{"role":"tool","tool_call_id":"","content":""}`
+				toolMessage, _ = sjson.Set(toolMessage, "tool_call_id", item.Get("call_id").String())
+				if output := item.Get("output"); output.Exists() {
+					toolMessage, _ = sjson.Set(toolMessage, "content", output.String())
+				}
 				out, _ = sjson.SetRaw(out, "messages.-1", toolMessage)
 			}
 
@@ -198,6 +219,10 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 		}
 	}
 
+	// Responses Lite 将模型可见工具放在 input.additional_tools，而不是顶层 tools。
+	// 这里把 namespace 工具展开为普通 Chat Completions function，供兼容上游调用。
+	out = appendResponsesLiteCompatTools(out, root)
+
 	if reasoningEffort := root.Get("reasoning.effort"); reasoningEffort.Exists() {
 		effort := strings.ToLower(strings.TrimSpace(reasoningEffort.String()))
 		if effort != "" {
@@ -211,4 +236,146 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 	}
 
 	return []byte(out)
+}
+
+// responsesLiteDefaultNamespace 表示 Responses Lite 未显式指定时使用的默认函数命名空间。
+const responsesLiteDefaultNamespace = "functions"
+
+// responsesLiteCompatTool 记录 Chat Completions 工具名与原 Responses Lite 工具之间的映射。
+type responsesLiteCompatTool struct {
+	Namespace string // Namespace 为原始工具命名空间。
+	Name      string // Name 为命名空间内的原始工具名。
+	Kind      string // Kind 为 function 或 custom。
+}
+
+// appendResponsesLiteCompatTools 将 additional_tools 中声明的工具追加到 Chat Completions tools。
+func appendResponsesLiteCompatTools(out string, root gjson.Result) string {
+	input := root.Get("input")
+	if !input.IsArray() {
+		return out
+	}
+
+	seen := make(map[string]struct{})
+	for _, tool := range gjson.Get(out, "tools").Array() {
+		if name := tool.Get("function.name").String(); name != "" {
+			seen[name] = struct{}{}
+		}
+	}
+
+	input.ForEach(func(_, item gjson.Result) bool {
+		if item.Get("type").String() != "additional_tools" {
+			return true
+		}
+		item.Get("tools").ForEach(func(_, declaredTool gjson.Result) bool {
+			namespace := responsesLiteDefaultNamespace
+			tools := []gjson.Result{declaredTool}
+			if declaredTool.Get("type").String() == "namespace" {
+				namespace = declaredTool.Get("name").String()
+				tools = declaredTool.Get("tools").Array()
+			}
+			for _, tool := range tools {
+				chatTool, chatName, ok := responsesLiteToolToChat(namespace, tool)
+				if !ok {
+					continue
+				}
+				if _, exists := seen[chatName]; exists {
+					continue
+				}
+				out, _ = sjson.SetRaw(out, "tools.-1", chatTool)
+				seen[chatName] = struct{}{}
+			}
+			return true
+		})
+		return true
+	})
+
+	return out
+}
+
+// responsesLiteToolToChat 把单个 Responses Lite 工具转换为 Chat Completions function 定义。
+func responsesLiteToolToChat(namespace string, tool gjson.Result) (chatTool string, chatName string, ok bool) {
+	kind := tool.Get("type").String()
+	if kind != "function" && kind != "custom" {
+		return "", "", false
+	}
+	name := tool.Get("name").String()
+	if name == "" {
+		return "", "", false
+	}
+	chatName = responsesLiteChatToolName(namespace, name)
+	chatTool = `{"type":"function","function":{"name":"","description":"","parameters":{}}}`
+	chatTool, _ = sjson.Set(chatTool, "function.name", chatName)
+	description := tool.Get("description").String()
+	if kind == "custom" {
+		if description != "" {
+			description += "\n\n"
+		}
+		description += "Pass the tool's freeform input in the `input` string."
+		chatTool, _ = sjson.SetRaw(chatTool, "function.parameters", `{"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false}`)
+		chatTool, _ = sjson.Set(chatTool, "function.strict", true)
+	} else if parameters := tool.Get("parameters"); parameters.Exists() {
+		chatTool, _ = sjson.SetRaw(chatTool, "function.parameters", parameters.Raw)
+		if strict := tool.Get("strict"); strict.Exists() {
+			chatTool, _ = sjson.Set(chatTool, "function.strict", strict.Bool())
+		}
+	}
+	chatTool, _ = sjson.Set(chatTool, "function.description", description)
+	return chatTool, chatName, true
+}
+
+// responsesLiteChatToolName 按默认命名空间和 namespace 分隔规则生成上游可识别的工具名。
+func responsesLiteChatToolName(namespace, name string) string {
+	if namespace == "" || namespace == responsesLiteDefaultNamespace {
+		return name
+	}
+	if strings.HasSuffix(namespace, "_") || strings.HasPrefix(name, "_") {
+		return namespace + name
+	}
+	return namespace + "__" + name
+}
+
+// lookupResponsesLiteCompatTool 根据展开后的 Chat 工具名查找原始 Responses Lite 工具定义。
+func lookupResponsesLiteCompatTool(rawJSON []byte, chatName string) (responsesLiteCompatTool, bool) {
+	root := gjson.ParseBytes(rawJSON)
+	for _, item := range root.Get("input").Array() {
+		if item.Get("type").String() != "additional_tools" {
+			continue
+		}
+		for _, declaredTool := range item.Get("tools").Array() {
+			namespace := responsesLiteDefaultNamespace
+			tools := []gjson.Result{declaredTool}
+			if declaredTool.Get("type").String() == "namespace" {
+				namespace = declaredTool.Get("name").String()
+				tools = declaredTool.Get("tools").Array()
+			}
+			for _, tool := range tools {
+				name := tool.Get("name").String()
+				kind := tool.Get("type").String()
+				if (kind == "function" || kind == "custom") && responsesLiteChatToolName(namespace, name) == chatName {
+					return responsesLiteCompatTool{Namespace: namespace, Name: name, Kind: kind}, true
+				}
+			}
+		}
+	}
+	return responsesLiteCompatTool{}, false
+}
+
+// lookupResponsesLiteCompatToolPair 依次从原请求和转换请求中查找 Responses Lite 工具映射。
+func lookupResponsesLiteCompatToolPair(originalRequestRawJSON, requestRawJSON []byte, chatName string) (responsesLiteCompatTool, bool) {
+	if tool, ok := lookupResponsesLiteCompatTool(originalRequestRawJSON, chatName); ok {
+		return tool, true
+	}
+	if tool, ok := lookupResponsesLiteCompatTool(requestRawJSON, chatName); ok {
+		return tool, true
+	}
+	return responsesLiteCompatTool{}, false
+}
+
+// responsesLiteCustomInput 从 function arguments 包装结构中恢复 custom 工具的自由格式输入。
+func responsesLiteCustomInput(arguments string) string {
+	input := gjson.Get(arguments, "input")
+	if input.Exists() && input.Type == gjson.String {
+		return input.String()
+	}
+	return arguments
 }
