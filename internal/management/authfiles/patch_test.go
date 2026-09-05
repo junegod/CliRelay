@@ -419,6 +419,136 @@ func TestApplyFieldPatchRejectsUsingAPIForXAIAPIKey(t *testing.T) {
 	}
 }
 
+func TestApplyFieldPatchUpdatesConcurrencyLimit(t *testing.T) {
+	auth := &coreauth.Auth{
+		ID:       "account-concurrency",
+		Provider: "claude",
+	}
+
+	limit := 5
+	_, err := ApplyFieldPatch(auth, FieldPatch{ConcurrencyLimit: &limit}, FieldPatchOptions{})
+	if err != nil {
+		t.Fatalf("ApplyFieldPatch() error = %v", err)
+	}
+	if got, _ := auth.Metadata["concurrency_limit"].(int); got != 5 {
+		t.Fatalf("metadata concurrency_limit = %v, want 5", got)
+	}
+	if got := auth.Attributes["concurrency_limit"]; got != "5" {
+		t.Fatalf("attributes concurrency_limit = %q, want 5", got)
+	}
+	if auth.ConcurrencyLimit() != 5 {
+		t.Fatalf("auth.ConcurrencyLimit() = %d, want 5", auth.ConcurrencyLimit())
+	}
+
+	// Setting to 0 should clear it (unlimited)
+	zeroLimit := 0
+	_, err = ApplyFieldPatch(auth, FieldPatch{ConcurrencyLimit: &zeroLimit}, FieldPatchOptions{})
+	if err != nil {
+		t.Fatalf("ApplyFieldPatch() zero error = %v", err)
+	}
+	if _, ok := auth.Metadata["concurrency_limit"]; ok {
+		t.Fatalf("metadata concurrency_limit should be deleted, got %v", auth.Metadata["concurrency_limit"])
+	}
+	if _, ok := auth.Attributes["concurrency_limit"]; ok {
+		t.Fatalf("attributes concurrency_limit should be deleted, got %v", auth.Attributes["concurrency_limit"])
+	}
+	if auth.ConcurrencyLimit() != 0 {
+		t.Fatalf("auth.ConcurrencyLimit() = %d, want 0", auth.ConcurrencyLimit())
+	}
+}
+
+func TestApplyFieldPatchUpdatesCodexConvergenceMode(t *testing.T) {
+	auth := &coreauth.Auth{
+		ID:       "codex-convergence",
+		Provider: "codex",
+		Metadata: map[string]any{},
+	}
+
+	mode := "session"
+	_, err := ApplyFieldPatch(auth, FieldPatch{CodexConvergenceMode: &mode}, FieldPatchOptions{})
+	if err != nil {
+		t.Fatalf("ApplyFieldPatch() error = %v", err)
+	}
+	if got, _ := auth.Metadata["codex_convergence_mode"].(string); got != "session" {
+		t.Fatalf("metadata codex_convergence_mode = %v, want session", got)
+	}
+	if got := auth.Attributes["codex_convergence_mode"]; got != "session" {
+		t.Fatalf("attributes codex_convergence_mode = %q, want session", got)
+	}
+	if got := CodexConvergenceModePayload(auth); got != "session" {
+		t.Fatalf("CodexConvergenceModePayload() = %q, want session", got)
+	}
+
+	// Clearing it
+	emptyMode := ""
+	_, err = ApplyFieldPatch(auth, FieldPatch{CodexConvergenceMode: &emptyMode}, FieldPatchOptions{})
+	if err != nil {
+		t.Fatalf("ApplyFieldPatch() clear error = %v", err)
+	}
+	if _, ok := auth.Metadata["codex_convergence_mode"]; ok {
+		t.Fatalf("metadata codex_convergence_mode should be deleted, got %v", auth.Metadata["codex_convergence_mode"])
+	}
+	if _, ok := auth.Attributes["codex_convergence_mode"]; ok {
+		t.Fatalf("attributes codex_convergence_mode should be deleted, got %v", auth.Attributes["codex_convergence_mode"])
+	}
+	if got := CodexConvergenceModePayload(auth); got != "" {
+		t.Fatalf("CodexConvergenceModePayload() = %q, want empty", got)
+	}
+
+	// Invalid mode should be rejected
+	invalidMode := "invalid_mode"
+	_, err = ApplyFieldPatch(auth, FieldPatch{CodexConvergenceMode: &invalidMode}, FieldPatchOptions{})
+	if err == nil {
+		t.Fatal("ApplyFieldPatch() want error for invalid mode, got nil")
+	}
+}
+
+func TestApplyFieldPatchUpdatesCodexServiceTier(t *testing.T) {
+	auth := &coreauth.Auth{
+		ID:       "codex-tier",
+		Provider: "codex",
+		Metadata: map[string]any{},
+	}
+
+	tier := "priority"
+	_, err := ApplyFieldPatch(auth, FieldPatch{CodexServiceTier: &tier}, FieldPatchOptions{})
+	if err != nil {
+		t.Fatalf("ApplyFieldPatch() error = %v", err)
+	}
+	if got, _ := auth.Metadata["codex_service_tier"].(string); got != "priority" {
+		t.Fatalf("metadata codex_service_tier = %v, want priority", got)
+	}
+	if got := auth.Attributes["codex_service_tier"]; got != "priority" {
+		t.Fatalf("attributes codex_service_tier = %q, want priority", got)
+	}
+	if got := CodexServiceTierPayload(auth); got != "priority" {
+		t.Fatalf("CodexServiceTierPayload() = %q, want priority", got)
+	}
+
+	// Clearing it
+	emptyTier := ""
+	_, err = ApplyFieldPatch(auth, FieldPatch{CodexServiceTier: &emptyTier}, FieldPatchOptions{})
+	if err != nil {
+		t.Fatalf("ApplyFieldPatch() clear error = %v", err)
+	}
+	if _, ok := auth.Metadata["codex_service_tier"]; ok {
+		t.Fatalf("metadata codex_service_tier should be deleted, got %v", auth.Metadata["codex_service_tier"])
+	}
+	if _, ok := auth.Attributes["codex_service_tier"]; ok {
+		t.Fatalf("attributes codex_service_tier should be deleted, got %v", auth.Attributes["codex_service_tier"])
+	}
+	if got := CodexServiceTierPayload(auth); got != "" {
+		t.Fatalf("CodexServiceTierPayload() = %q, want empty", got)
+	}
+
+	// Invalid tier should be rejected
+	invalidTier := "turbo"
+	_, err = ApplyFieldPatch(auth, FieldPatch{CodexServiceTier: &invalidTier}, FieldPatchOptions{})
+	if err == nil {
+		t.Fatal("ApplyFieldPatch() want error for invalid tier, got nil")
+	}
+}
+
 func TestApplyFieldPatchRejectsNoFields(t *testing.T) {
 	auth := &coreauth.Auth{ID: "empty", Provider: "codex"}
 

@@ -145,5 +145,14 @@ func BuildEntry(auth *coreauth.Auth, opts EntryOptions) map[string]any {
 	if xaiEndpoint := XAIEndpointPayload(auth); len(xaiEndpoint) > 0 {
 		entry["using_api"] = xaiEndpoint["using_api"]
 	}
+	if limit := auth.ConcurrencyLimit(); limit > 0 {
+		entry["concurrency_limit"] = limit
+	}
+	if mode := CodexConvergenceModePayload(auth); mode != "" {
+		entry["codex_convergence_mode"] = mode
+	}
+	if tier := CodexServiceTierPayload(auth); tier != "" {
+		entry["codex_service_tier"] = tier
+	}
 	return entry
 }

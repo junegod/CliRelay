@@ -37,19 +37,15 @@
         "max_lines": 1198
       },
       {
-        "path": "internal/runtime/executor/codex_image_generation_bridge.go",
-        "max_lines": 1196
-      },
-      {
         "path": "internal/storage/postgres/migrations.go",
         "max_lines": 868
       },
       {
-        "path": "internal/storage/sqlite/apikey/store.go",
+        "path": "internal/storage/sqlstore/apikey/store.go",
         "max_lines": 1176
       },
       {
-        "path": "internal/storage/sqlite/modelconfig/store.go",
+        "path": "internal/storage/sqlstore/modelconfig/store.go",
         "max_lines": 934
       },
       {
@@ -62,11 +58,11 @@
       },
       {
         "path": "internal/usage/request_log_query.go",
-        "max_lines": 1188
+        "max_lines": 1181
       },
       {
         "path": "internal/usage/usage_db.go",
-        "max_lines": 1150
+        "max_lines": 1149
       },
       {
         "path": "sdk/api/handlers/handlers.go",
