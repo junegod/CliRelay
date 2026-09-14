@@ -1,6 +1,9 @@
 package registry
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestIsImageGenerationModel(t *testing.T) {
 	imageModels := []string{
@@ -114,6 +117,167 @@ func TestGrokImageModelsAreRegistered(t *testing.T) {
 	for _, modelID := range []string{"grok-imagine-image", "grok-imagine-image-quality"} {
 		if _, ok := registered[modelID]; !ok {
 			t.Errorf("%s is classified as an image model but is not in the xAI catalog", modelID)
+		}
+	}
+}
+
+func TestMiniMaxImageModelsClassify(t *testing.T) {
+	for _, modelID := range []string{"image-01", "IMAGE-01", " image-01 "} {
+		if !IsImageGenerationModel(modelID) {
+			t.Errorf("IsImageGenerationModel(%q) = false, want true", modelID)
+		}
+	}
+
+	// The official image-01 rate is charged once per single-image invocation.
+	for _, modelID := range []string{"image-01"} {
+		price, description, ok := ImageGenerationModelDefaults(modelID)
+		if !ok {
+			t.Errorf("%s should have defaults", modelID)
+			continue
+		}
+		if price != 0.0035 {
+			t.Errorf("%s price = %v, want 0.0035", modelID, price)
+		}
+		if description == "" {
+			t.Errorf("%s description should be set", modelID)
+		}
+	}
+}
+
+// TestMiniMaxImageModelsRouteToMiniMax is the routing rule the shared images handler
+// depends on: without it these models resolve to no provider at all and the request
+// is rejected as unsupported.
+func TestMiniMaxImageModelsRouteToMiniMax(t *testing.T) {
+	for _, modelID := range []string{"image-01"} {
+		if got := ImageGenerationProvider(modelID); got != ImageProviderMiniMax {
+			t.Errorf("ImageGenerationProvider(%q) = %q, want %q", modelID, got, ImageProviderMiniMax)
+		}
+	}
+
+	// The existing providers must keep their models.
+	if got := ImageGenerationProvider("gpt-image-2"); got != ImageProviderCodex {
+		t.Errorf("ImageGenerationProvider(gpt-image-2) = %q, want %q", got, ImageProviderCodex)
+	}
+	if got := ImageGenerationProvider("grok-imagine-image"); got != ImageProviderXAI {
+		t.Errorf("ImageGenerationProvider(grok-imagine-image) = %q, want %q", got, ImageProviderXAI)
+	}
+
+	// Text-to-image only: the reference-image form is a different upstream request
+	// shape, so claiming edit support would offer a control this build cannot serve.
+	for _, modelID := range []string{"image-01"} {
+		if SupportsImageEditing(modelID) {
+			t.Errorf("SupportsImageEditing(%q) = true, want false", modelID)
+		}
+	}
+}
+
+// TestMiniMaxImageModelsAreRegistered ties the classifier to the static catalog: a
+// model that routes to a provider but is absent from the catalog is selectable and
+// unreachable at the same time.
+func TestMiniMaxImageModelsAreRegistered(t *testing.T) {
+	wanted := []string{"image-01"}
+
+	registered := make(map[string]struct{})
+	for _, model := range GetMiniMaxModels() {
+		registered[model.ID] = struct{}{}
+	}
+	for _, modelID := range wanted {
+		if _, ok := registered[modelID]; !ok {
+			t.Errorf("%s is classified as an image model but is not in the MiniMax catalog", modelID)
+		}
+		if LookupStaticModelInfo(modelID) == nil {
+			t.Errorf("%s is not reachable through the static model lookup", modelID)
+		}
+	}
+
+	byChannel := make(map[string]struct{})
+	for _, model := range GetStaticModelDefinitionsByChannel("minimax") {
+		byChannel[model.ID] = struct{}{}
+	}
+	for _, modelID := range wanted {
+		if _, ok := byChannel[modelID]; !ok {
+			t.Errorf("%s is missing from the minimax channel catalog", modelID)
+		}
+	}
+
+	listed := make(map[string]ImageGenerationModel)
+	for _, model := range ListImageGenerationModels() {
+		listed[model.ID] = model
+	}
+	for _, modelID := range wanted {
+		model, ok := listed[modelID]
+		if !ok {
+			t.Errorf("%s is not selectable in the console", modelID)
+			continue
+		}
+		if model.Provider != ImageProviderMiniMax {
+			t.Errorf("%s listed provider = %q, want %q", modelID, model.Provider, ImageProviderMiniMax)
+		}
+		if model.SupportsEdit {
+			t.Errorf("%s must not advertise edit support", modelID)
+		}
+	}
+	// The models that were already selectable must stay selectable.
+	for _, modelID := range []string{"gpt-image-2", "grok-imagine-image"} {
+		if _, ok := listed[modelID]; !ok {
+			t.Errorf("%s is no longer selectable", modelID)
+		}
+	}
+}
+
+func TestMiniMaxDoesNotAdvertiseUndocumentedTextToImageModels(t *testing.T) {
+	for _, id := range []string{"image-01-live", "image-01-preview"} {
+		if IsImageGenerationModel(id) || ImageGenerationProvider(id) != "" {
+			t.Errorf("unsupported text-to-image model advertised: %s", id)
+		}
+		for _, model := range GetMiniMaxModels() {
+			if model.ID == id {
+				t.Errorf("unsupported static model: %s", id)
+			}
+		}
+	}
+}
+
+// TestGPTImage25ModelsAreRegistered covers the 2.5 pair reaching every surface a
+// selectable image model has to appear on: the codex catalog, the classifier, the
+// provider mapping, edit support, and the console listing.
+func TestGPTImage25ModelsAreRegistered(t *testing.T) {
+	wanted := []string{"gpt-image-2.5-flare", "gpt-image-2.5-sunburst"}
+
+	registered := make(map[string]*ModelInfo)
+	for _, model := range GetOpenAIModels() {
+		registered[model.ID] = model
+	}
+	listed := make(map[string]ImageGenerationModel)
+	for _, model := range ListImageGenerationModels() {
+		listed[model.ID] = model
+	}
+
+	for _, modelID := range wanted {
+		info, ok := registered[modelID]
+		if !ok {
+			t.Errorf("%s is missing from the codex static catalog", modelID)
+			continue
+		}
+		// The panel shows this text; it must keep saying the subscription channel
+		// still renders 2.0, because upstream ignores the model field there.
+		if !strings.Contains(info.Description, "GPT Image 2.0") {
+			t.Errorf("%s description should disclose the 2.0 downgrade, got %q", modelID, info.Description)
+		}
+		if !IsImageGenerationModel(modelID) {
+			t.Errorf("IsImageGenerationModel(%q) = false, want true", modelID)
+		}
+		if got := ImageGenerationProvider(modelID); got != ImageProviderCodex {
+			t.Errorf("ImageGenerationProvider(%q) = %q, want %q", modelID, got, ImageProviderCodex)
+		}
+		if !SupportsImageEditing(modelID) {
+			t.Errorf("SupportsImageEditing(%q) = false, want true", modelID)
+		}
+		if _, _, ok := ImageGenerationModelDefaults(modelID); !ok {
+			t.Errorf("%s has no billing defaults, so it would be billed per token", modelID)
+		}
+		if _, ok := listed[modelID]; !ok {
+			t.Errorf("%s is absent from ListImageGenerationModels", modelID)
 		}
 	}
 }

@@ -28,6 +28,20 @@ var imageGenerationModels = map[string]imageGenerationModelDefaults{
 		PricePerCall: 0.04,
 		Description:  "Image generation model billed per invocation",
 	},
+	// OpenAI prices the 2.5 pair per token rather than per image ($5/M text in,
+	// $8/M image in, $30/M image out) and states its token rates match GPT Image 2.
+	// Per-call is the only mode this struct expresses, so they inherit the 2 rate:
+	// on the subscription channel the request is billed against the plan anyway, and
+	// on any channel that later serves 2.5 natively the upstream response carries a
+	// real usage block for reporting to use.
+	"gpt-image-2.5-flare": {
+		PricePerCall: 0.04,
+		Description:  "GPT Image 2.5 Flare, billed per invocation",
+	},
+	"gpt-image-2.5-sunburst": {
+		PricePerCall: 0.04,
+		Description:  "GPT Image 2.5 Sunburst, billed per invocation",
+	},
 	// Grok Imagine. These two ids are what api.x.ai actually serves; earlier
 	// revisions also listed grok-imagine-image-pro and grok-2-image-1212, taken
 	// from a third-party model list and never present in the live catalog, so
@@ -41,6 +55,12 @@ var imageGenerationModels = map[string]imageGenerationModelDefaults{
 	},
 	"grok-imagine-image-quality": {
 		Description: "Grok Imagine Quality image generation, billed per invocation",
+	},
+	// MiniMax publishes $0.0035/image: https://platform.minimax.io/docs/guides/pricing-paygo#image
+	// The public images handler splits n into single-image executor calls.
+	"image-01": {
+		PricePerCall: 0.0035,
+		Description:  "MiniMax image generation, billed per invocation",
 	},
 }
 
@@ -102,8 +122,9 @@ func ImageGenerationInputModalities(string) []string {
 // to know which credential pool can serve a given image model; without this it
 // pinned every request to codex, which is what kept Grok models unreachable.
 const (
-	ImageProviderCodex = "codex"
-	ImageProviderXAI   = "xai"
+	ImageProviderCodex   = "codex"
+	ImageProviderXAI     = "xai"
+	ImageProviderMiniMax = "minimax"
 )
 
 // ImageGenerationProvider returns the credential provider that serves a model, or
@@ -118,6 +139,8 @@ func ImageGenerationProvider(modelID string) string {
 			return ImageProviderXAI
 		}
 		return ""
+	case normalized == "image-01":
+		return ImageProviderMiniMax
 	default:
 		return ""
 	}
@@ -172,6 +195,27 @@ func ListImageGenerationModels() []ImageGenerationModel {
 	for _, info := range GetXAIModels() {
 		appendModel(info)
 	}
+	for _, info := range GetMiniMaxModels() {
+		appendModel(info)
+	}
+	return models
+}
+
+// ListImageGenerationModelsForProvider narrows the catalog to one credential
+// pool. The Codex bridge uses it to offer the image models a Codex account can
+// actually reach, derived from the same catalog as everything else so a newly
+// registered gpt-image release becomes selectable without a second edit here.
+func ListImageGenerationModelsForProvider(provider string) []ImageGenerationModel {
+	normalized := strings.ToLower(strings.TrimSpace(provider))
+	if normalized == "" {
+		return nil
+	}
+	models := make([]ImageGenerationModel, 0, 4)
+	for _, model := range ListImageGenerationModels() {
+		if strings.EqualFold(model.Provider, normalized) {
+			models = append(models, model)
+		}
+	}
 	return models
 }
 
@@ -184,6 +228,10 @@ func SupportsImageEditing(modelID string) bool {
 		return true
 	case strings.HasPrefix(normalized, "grok-imagine-image"):
 		return true
+	// image-01 is text-to-image here. The reference-image form of these models is
+	// a separate upstream request shape rather than a variant of the generation
+	// call, so claiming edit support would offer the console a control this build
+	// cannot serve yet.
 	default:
 		return false
 	}

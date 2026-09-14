@@ -88,7 +88,7 @@ type Config struct {
 	LoggingToFile bool `yaml:"logging-to-file" json:"logging-to-file"`
 
 	// LogsMaxTotalSizeMB limits the total size (in MB) of log files under the logs directory.
-	// When exceeded, the oldest log files are deleted until within the limit. Set to 0 to disable.
+	// When exceeded, the oldest log files are deleted until within the limit. Default is 512. Set to 0 to disable.
 	LogsMaxTotalSizeMB int `yaml:"logs-max-total-size-mb" json:"logs-max-total-size-mb"`
 
 	// ErrorLogsMaxFiles limits the number of error log files retained when request logging is disabled.
@@ -116,6 +116,10 @@ type Config struct {
 	RequestRetry int `yaml:"request-retry" json:"request-retry"`
 	// MaxRetryInterval defines the maximum wait time in seconds before retrying a cooled-down credential.
 	MaxRetryInterval int `yaml:"max-retry-interval" json:"max-retry-interval"`
+
+	// AccountConcurrency controls how requests queue for AI accounts that are at
+	// their per-account concurrency limit.
+	AccountConcurrency AccountConcurrencyConfig `yaml:"account-concurrency,omitempty" json:"account-concurrency,omitempty"`
 
 	// QuotaExceeded defines the behavior when a quota is exceeded.
 	QuotaExceeded QuotaExceeded `yaml:"quota-exceeded" json:"quota-exceeded"`
@@ -166,6 +170,11 @@ type Config struct {
 
 	// CodexOAuthAdmission controls global fixed allowed-client presets for Codex OAuth accounts.
 	CodexOAuthAdmission CodexOAuthAdmissionConfig `yaml:"codex-oauth-admission,omitempty" json:"codex-oauth-admission,omitempty"`
+
+	// CodexImageBaseModel overrides the chat model that carries the image_generation
+	// tool for /v1/images requests. Empty resolves from the live Codex manifest, which
+	// is the only thing that knows what the account may actually call.
+	CodexImageBaseModel string `yaml:"codex-image-base-model,omitempty" json:"codex-image-base-model,omitempty"`
 
 	// ProxyPool stores reusable outbound proxies that can be referenced by providers and auth files.
 	ProxyPool []ProxyPoolEntry `yaml:"proxy-pool,omitempty" json:"proxy-pool,omitempty"`

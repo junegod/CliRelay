@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -128,9 +129,13 @@ func newSelectorService(manager *Manager) selectorService {
 	return selectorService{manager: manager}
 }
 
-func optionsForSelectionRouteGroup(opts cliproxyexecutor.Options, routeGroup string) cliproxyexecutor.Options {
+// optionsForSelectionScope stamps the resolved route group and the scheduling
+// settings that govern it onto the request options. The Selector interface is
+// part of the SDK contract and cannot grow a parameter, so per-group settings
+// ride along in the metadata.
+func optionsForSelectionScope(opts cliproxyexecutor.Options, routeGroup string, scheduling runtimeGroupScheduling) cliproxyexecutor.Options {
 	next := opts
-	meta := make(map[string]any, len(opts.Metadata)+1)
+	meta := make(map[string]any, len(opts.Metadata)+5)
 	for key, value := range opts.Metadata {
 		meta[key] = value
 	}
@@ -138,6 +143,16 @@ func optionsForSelectionRouteGroup(opts cliproxyexecutor.Options, routeGroup str
 		meta[cliproxyexecutor.RouteGroupMetadataKey] = routeGroup
 	} else {
 		delete(meta, cliproxyexecutor.RouteGroupMetadataKey)
+	}
+	meta[distributionMetadataKey] = scheduling.Distribution
+	if scheduling.StickyEnabled {
+		meta[stickyEnabledMetadataKey] = "true"
+		if scheduling.StickyMax > 0 {
+			meta[stickyMaxRequestsKey] = strconv.Itoa(scheduling.StickyMax)
+		}
+		if scheduling.StickyRelease > 0 {
+			meta[stickyReleaseAtLoadKey] = strconv.FormatFloat(scheduling.StickyRelease, 'f', -1, 64)
+		}
 	}
 	next.Metadata = meta
 	return next
@@ -231,6 +246,14 @@ func (s selectorService) pickLocked(
 	tried map[string]struct{},
 	includeCandidate func(candidate *Auth) bool,
 ) (*Auth, string, error) {
+	// Capability filtering happens before scheduling and after the same tenant,
+	// channel and model gates as every other execution path.
+	if opts.Alt == "alpha/search" {
+		original := includeCandidate
+		includeCandidate = func(candidate *Auth) bool {
+			return SupportsCodexAlphaSearch(candidate) && (original == nil || original(candidate))
+		}
+	}
 	registryRef := s.manager.modelRegistry
 	var diagnosis error
 	for _, selectorRouteGroup := range scope.routeGroupsToTry() {
@@ -241,11 +264,12 @@ func (s selectorService) pickLocked(
 			}
 			continue
 		}
+		scheduling := scopedScheduling(scope.cfg, selectorRouteGroup, scope.allowedGroups)
 		selector := s.manager.selectorForRoutingScopeLocked(scope.cfg, selectorRouteGroup, scope.allowedGroups)
 		if s.manager.concurrencyLimiter != nil {
 			candidates = s.manager.concurrencyLimiter.FilterAvailableCandidates(candidates)
 		}
-		selected, errPick := selector.Pick(ctx, selectorProvider, scope.model, optionsForSelectionRouteGroup(opts, selectorRouteGroup), candidates)
+		selected, errPick := selector.Pick(ctx, selectorProvider, scope.model, optionsForSelectionScope(opts, selectorRouteGroup, scheduling), candidates)
 		if errPick != nil {
 			return nil, "", errPick
 		}
@@ -258,6 +282,9 @@ func (s selectorService) pickLocked(
 	// "the account is missing" when the account is present and healthy.
 	if diagnosis != nil {
 		return nil, "", diagnosis
+	}
+	if opts.Alt == "alpha/search" {
+		return nil, "", &Error{Code: "alpha_search_auth_unavailable", Message: "no eligible Codex Alpha Search credential for this model and scope; use Codex OAuth or an API key with alpha-search enabled and a base-url", HTTPStatus: 503}
 	}
 	return nil, "", &Error{Code: "auth_not_found", Message: "no auth available"}
 }
